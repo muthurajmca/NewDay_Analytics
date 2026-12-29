@@ -1,0 +1,49 @@
+version: 2
+
+models:
+
+  - name: dq_reconciliation
+    description: >
+      Q10 core. One row per reconciliation/business metric with value, status
+      and check timestamp: revenue and order-count parity (including the
+      incremental fact), category-source disagreements, orphan subscription
+      customers, duplicate stream rows removed, and tier-report completeness.
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+              combination_of_columns: [metric_name]
+    columns:
+      - name: metric_name
+        tests: [not_null, unique]
+      - name: metric_value
+        tests: [not_null]
+      - name: status
+        tests:
+          - accepted_values:
+              arguments:
+                  values: ['pass', 'fail', 'investigate']
+      - name: checked_at
+        tests: [not_null]
+
+  - name: dq_test_results
+    description: >
+      Q10. Harvests stored test failures into one table (test name, failing row
+      count, audit schema). Empty-but-typed when everything passed.
+    columns:
+      - name: test_name
+        tests: [unique]
+
+  - name: dq_model_metrics
+    description: >
+      Q10. Row-count metrics per model with a pass/fail/investigate status;
+      stored to make volume drift visible and trendable alongside dq_run_audit.
+    columns:
+      - name: model_name
+        tests: [unique, not_null]
+      - name: row_count
+        tests: [not_null]
+      - name: status
+        tests:
+          - accepted_values:
+              arguments:
+                  values: ['pass', 'fail', 'investigate']

@@ -1,0 +1,176 @@
+version: 2
+
+# Contract tests live with the models they describe, so a reviewer reading a
+# model immediately sees its guarantees. Tests here are deliberately cheap and
+# adapter-agnostic (no regex/window tests) - they run on every build.
+
+models:
+  - name: stg_customer
+    description: >
+      Typed customer dimension with normalised status/email and an explicit
+      is_active flag (null end_date means open-ended membership).
+    columns:
+      - name: customer_id
+        description: Primary key, format CUSTnnn.
+        tests:
+          - unique
+          - not_null
+      - name: customer_email
+        tests:
+          - not_null
+      - name: status
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['active', 'cancelled']
+
+  - name: stg_product
+    description: >
+      Product reference rows. The category pointer from this file is known to
+      disagree with the catalog; dim_product resolves that deliberately.
+    columns:
+      - name: product_id
+        tests:
+          - unique
+          - not_null
+      - name: product_name
+        tests:
+          - not_null
+
+  - name: stg_product_catalog
+    description: Authoritative product/category attributes including pricing.
+    columns:
+      - name: product_id
+        tests:
+          - unique
+          - not_null
+      - name: category_id
+        tests:
+          - not_null
+      - name: category_name
+        tests:
+          - not_null
+      - name: margin_percent
+        description: Gross margin in percent; validated to a sane range.
+        tests:
+          - between_values:
+              arguments:
+                min_value: 0
+                max_value: 100
+      - name: retail_price
+        tests:
+          - not_negative
+
+  - name: stg_sales_orders
+    description: >
+      Typed sales fact at order grain. Centralises null-preserving casts plus
+      derived revenue_amount (zero-quantity orders earn zero revenue) and
+      divide-by-zero-safe shipping_ratio.
+    columns:
+      - name: order_id
+        description: Primary key.
+        tests:
+          - unique
+          - not_null
+      - name: product_id
+        tests:
+          - not_null
+          # relationships (not foreign keys): every order must resolve to a
+          # product in the catalog, otherwise category-level revenue would be
+          # silently incomplete.
+          - relationships:
+              arguments: 
+                to: ref('stg_product_catalog')
+                field: product_id
+      - name: customer_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_customer')
+                field: customer_id
+      - name: order_date
+        tests:
+          - not_null
+      - name: order_amount
+        tests:
+          - not_negative
+      - name: payment_method
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['credit_card', 'paypal', 'debit_card', 'bank_transfer']
+      - name: revenue_amount
+        description: Revenue recognised for this order; zero for zero-quantity orders.
+        tests:
+          - not_negative
+
+  - name: stg_subscription
+    description: >
+      Subscription ledger with conformant CUSTnnn key derived from the numeric
+      source key. Orphan subscriptions are expected and quantified in
+      dq_reconciliation rather than dropped.
+    columns:
+      - name: subscription_id
+        tests:
+          - unique
+          - not_null
+      - name: customer_id
+        tests:
+          - not_null
+          # Known data gap: subscriptions reference customers beyond the
+          # dimension's 65 rows. Warn severity documents the issue without
+          # blocking delivery - the metric is owned by dq_reconciliation.
+          - relationships:
+              arguments:
+                to: ref('stg_customer')
+                field: customer_id
+              config:
+                severity: warn
+      - name: plan_type
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['basic', 'premium', 'enterprise']
+
+  - name: stg_weather
+    description: Daily per-city weather reference used to enrich the daily revenue report.
+    columns:
+      - name: weather_date
+        tests:
+          - not_null
+      - name: city
+        tests:
+          - not_null
+
+  - name: stg_events
+    description: >
+      Deduplicated, typed event stream. Duplicate removal uses the full event
+      key including timestamp; downstream models order strictly by event time.
+    columns:
+      - name: customer_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_customer')
+                field: customer_id
+              config:
+                severity: warn
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_product_catalog')
+                field: product_id
+      - name: interaction_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['view', 'add_to_cart', 'purchase']
+      - name: event_ts
+        tests:
+          - not_null

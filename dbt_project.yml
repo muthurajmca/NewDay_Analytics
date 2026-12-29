@@ -1,0 +1,150 @@
+# =============================================================================
+# NewDay Analytics - dbt project
+#
+# Design choice: a single project with layered folders (staging -> intermediate
+# -> marts) rather than one dbt model per exercise question. Advantage: every
+# question reuses the same conformed, tested inputs, so business rules (null
+# handling, zero-quantity logic, category mapping) live in exactly one place.
+# That is what "production readiness" means here: one definition of revenue,
+# reused by every downstream report.
+# =============================================================================
+
+name: 'newday_analytics'
+version: '1.0.0'
+config-version: 2
+
+# Profile lives in this directory (DBT_PROFILES_DIR=.) so the whole project is
+# self-contained and portable between reviewers.
+profile: 'newday_analytics'
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+docs-paths: ["docs"]
+asset-paths: ["assets"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # ---- Business thresholds (single source of truth, referenced by models) ----
+  # Q3 customer tiering. Keeping thresholds as vars means the business can
+  # re-tier customers without a code change - just re-run with new vars.
+  tier_high_value_threshold: 1000
+  tier_medium_value_threshold: 500
+
+  # Q5 review thresholds (fraction of order amount).
+  review_discount_pct_threshold: 0.30
+  review_shipping_pct_threshold: 0.10
+
+  # Q7 date-range macro defaults. Empty string means "unbounded"; the macro
+  # degrades to a no-op filter so the daily revenue model still builds and the
+  # pipeline never hard-fails just because a range has no data.
+  daily_revenue_start_date: ""
+  daily_revenue_end_date: ""
+
+  # Q8 late-arriving-data lookback (days). Re-processing a sliding window is
+  # the standard merge-safe pattern for backdated/late events.
+  late_arriving_lookback_days: 7
+
+  # Q9 view->purchase attribution window (minutes).
+  conversion_window_minutes: 5
+
+# seeds are typed explicitly so they load consistently into the warehouse;
+# all semantic casting still happens in staging for portability.
+seeds:
+  newday_analytics:
+    +quote_columns: false
+    raw_customer:
+      +column_types:
+        customer_id: varchar
+        customer_name: varchar
+        customer_email: varchar
+        start_date: date
+        end_date: date
+        status: varchar
+    raw_product:
+      +column_types:
+        product_id: varchar
+        product_name: varchar
+        product_category_id: varchar
+    raw_product_catalog:
+      +column_types:
+        product_id: varchar
+        category_id: varchar
+        category_name: varchar
+        subcategory: varchar
+        brand: varchar
+        supplier_id: varchar
+        cost_price: numeric(12,2)
+        retail_price: numeric(12,2)
+        margin_percent: numeric(6,2)
+        stock_level: integer
+        reorder_point: integer
+        discontinued: varchar
+        launch_date: date
+        last_updated: date
+    raw_sales_fact:
+      +column_types:
+        order_id: varchar
+        product_id: varchar
+        customer_id: varchar
+        order_date: date
+        order_amount: numeric(12,2)
+        order_quantity: integer
+        payment_method: varchar
+        discount_applied: numeric(6,4)
+        shipping_cost: numeric(10,2)
+        created_at: timestamp
+    raw_subscription:
+      +column_types:
+        customer_id: integer
+        subscription_id: varchar
+        plan_type: varchar
+        subscription_start_date: date
+        subscription_end_date: date
+        monthly_fee: numeric(10,2)
+        status: varchar
+    raw_events:
+      +column_types:
+        customer_id: varchar
+        product_id: varchar
+        interaction_type: varchar
+        "timestamp": timestamp
+    raw_weather:
+      +column_types:
+        date: date
+        temperature: numeric(6,2)
+        precipitation: numeric(6,2)
+        city: varchar
+
+models:
+  newday_analytics:
+    staging:
+      +materialized: view
+      +schema: staging
+      +tags: ["staging"]
+    intermediate:
+      +materialized: view
+      +schema: staging
+      +tags: ["intermediate"]
+    marts:
+      +materialized: table
+      +schema: marts
+      +tags: ["marts"]
+      fct_sales_incremental:
+        +materialized: incremental
+        +schema: marts
+        +tags: ["marts", "incremental"]
+    dq:
+      +materialized: table
+      +schema: dq
+      +tags: ["dq"]
+
+# Persist failing test rows so the Q10 framework can report "what failed and
+# how many rows", not just a red build. This is the audit trail.
+tests:
+  +store_failures: true
+  +schema: dq

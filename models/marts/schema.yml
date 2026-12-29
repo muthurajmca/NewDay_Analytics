@@ -1,0 +1,222 @@
+version: 2
+
+# Mart contracts. Grain-protecting unique_combination_of_columns tests are the
+# cheapest regression insurance against join fan-out: if a mart ever emits a
+# duplicate grain row, the build stops instead of BI double-counting revenue.
+
+models:
+
+  - name: dim_product
+    description: >
+      Product dimension resolving category from the catalog file (authoritative)
+      while retaining the product file's pointer for audit. One row per product.
+    columns:
+      - name: product_id
+        tests: [unique, not_null]
+      - name: category_id
+        tests: [not_null]
+      - name: category_name
+        tests: [not_null]
+      - name: retail_price
+        tests:
+          - not_negative
+      - name: margin_percent
+        tests:
+          - between_values:
+              arguments:
+                  min_value: 0
+                  max_value: 100
+      - name: category_sources_disagree
+        description: True when the two source files disagree on the product's category.
+
+  - name: rpt_revenue_by_category_month
+    description: >
+      Q1/Q2 answer. Revenue, order counts and zero-quantity visibility per
+      product category per month, including each category's share of that
+      month's total revenue.
+    columns:
+      - name: order_month
+        tests: [not_null]
+      - name: revenue_share_of_month
+        tests:
+          - ratio_sums_to_one:
+              arguments:
+                  partition_by: [order_month]
+      - name: total_revenue
+        tests:
+          - not_negative
+      - name: zero_quantity_orders
+        tests:
+          - not_negative
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+              combination_of_columns: [category_id, order_month]
+
+  - name: rpt_payment_performance
+    description: >
+      Q2/Q4 answer. Revenue, average order value, order counts and revenue/
+      order share distribution per payment method, with zero-quantity orders
+      reported separately.
+    columns:
+      - name: payment_method
+        tests: [unique, not_null]
+      - name: total_revenue
+        tests:
+          - not_negative
+      - name: avg_order_value
+        tests:
+          - not_negative
+      - name: revenue_share_pct
+        tests:
+          - ratio_sums_to_one
+      - name: order_share_pct
+        tests:
+          - ratio_sums_to_one
+
+  - name: rpt_customer_tiers
+    description: >
+      Q3 answer. Per-customer total purchase amount, order count, tier
+      (thresholds are vars) and enriched subscription plan.
+    columns:
+      - name: customer_id
+        tests: [unique, not_null]
+      - name: customer_name
+        tests: [not_null]
+      - name: total_purchase_amount
+        tests:
+          - not_negative
+      - name: order_count
+        tests:
+          - between_values:
+              arguments:
+                  min_value: 0
+                  max_value: 1000000
+      - name: customer_tier
+        tests:
+          - accepted_values:
+              arguments:
+                  values: ['High Value', 'Medium Value', 'Low Value']
+
+  - name: rpt_orders_for_review
+    description: >
+      Q5 answer. Full order population with discount/shipping rule flags,
+      explicit null-source flags and a readable review_reason.
+    columns:
+      - name: order_id
+        tests: [unique, not_null]
+      - name: requires_review
+        tests: [not_null]
+      - name: review_reason
+        tests: [not_null]
+    tests:
+      - flag_reason_consistency:
+          arguments:
+              flag_column: requires_review
+              reason_column: review_reason
+
+  - name: rpt_category_monthly_sales
+    description: >
+      Q6 answer (trend part). Monthly revenue per category with month-over-month
+      and quarter-over-quarter growth.
+    columns:
+      - name: order_month
+        tests: [not_null]
+      - name: monthly_revenue
+        tests:
+          - not_negative
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+              combination_of_columns: [category_id, order_month]
+
+  - name: rpt_category_seasonality
+    description: >
+      Q6 answer (summary part). Per-category best/worst month, latest-quarter
+      QoQ growth and coefficient of variation for sales volatility.
+    columns:
+      - name: category_id
+        tests: [unique, not_null]
+      - name: coefficient_of_variation
+        tests:
+          - between_values:
+              arguments:
+                  min_value: 0
+                  max_value: 10
+      - name: qoq_growth_pct
+        description: Null when the category has no prior quarter - honest, not bridged.
+
+  - name: rpt_daily_revenue
+    description: >
+      Q7 answer. Daily revenue totals on a gap-free calendar spine for the
+      requested date range (macro-driven), optionally enriched with weather.
+    columns:
+      - name: day_date
+        tests: [unique, not_null]
+      - name: daily_revenue
+        tests:
+          - not_negative
+      - name: daily_orders
+        tests:
+          - not_negative
+
+  - name: fct_sales_incremental
+    description: >
+      Q8 answer. Incrementally maintained order-grain fact with adapter-
+      dispatched merge strategy and a late-arriving lookback window.
+    columns:
+      - name: order_id
+        tests: [unique, not_null]
+      - name: order_date
+        tests: [not_null]
+      - name: created_at
+        tests: [not_null]
+      - name: revenue_amount
+        tests:
+          - not_negative
+      - name: dbt_updated_at
+        tests: [not_null]
+
+  - name: rpt_event_cumulative_interactions
+    description: >
+      Q9 answer (running view). Event-time cumulative interactions per customer
+      and category, ordered by event timestamp.
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+              combination_of_columns: [customer_id, category_id, event_ts, interaction_type]
+
+  - name: rpt_customer_category_interactions
+    description: >
+      Q9 answer (snapshot view). Final cumulative interaction counts per
+      customer and category with funnel breakdown.
+    tests:
+      - unique_combination_of_columns:
+          arguments:
+              combination_of_columns: [customer_id, category_id]
+
+  - name: rpt_conversion_by_interval
+    description: >
+      Q9 answer (interval view). View/purchase counts and attributed
+      conversions per fixed 5-minute interval.
+    columns:
+      - name: interval_bucket_ts
+        tests: [unique, not_null]
+      - name: conversion_rate
+        tests:
+          - between_values:
+              arguments:
+                  min_value: 0
+                  max_value: 1
+
+  - name: rpt_conversion_overall
+    description: Q9 answer (headline). Whole-stream funnel summary and conversion rate.
+    columns:
+      - name: conversion_rate
+        tests:
+          - between_values:
+              arguments:
+                  min_value: 0
+                  max_value: 1
+      - name: total_events
+        tests: [not_null]

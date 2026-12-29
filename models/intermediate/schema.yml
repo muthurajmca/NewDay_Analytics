@@ -1,0 +1,43 @@
+version: 2
+
+models:
+
+  - name: int_orders_enriched
+    description: >
+      Conformed order-grain fact joining the sales staging contract with the
+      authoritative product/category attributes and customer names. Every
+      Q1-Q8 mart consumes this one model, guaranteeing one shared definition
+      of revenue, category and discount semantics.
+    columns:
+      - name: order_id
+        tests: [unique, not_null]
+      - name: category_id
+        description: Resolved from the product catalog (source of truth).
+        tests: [not_null]
+      - name: category_name
+        tests: [not_null]
+      - name: revenue_amount
+        tests:
+          - not_negative
+      - name: order_month
+        tests: [not_null]
+      - name: order_quarter
+        tests: [not_null]
+
+  - name: int_event_sessions
+    description: >
+      Conformed event stream with category context, last preceding view per
+      customer+product (event-time window), attributed-purchase flag and fixed
+      5-minute interval buckets.
+    columns:
+      - name: customer_id
+        tests: [not_null]
+      - name: event_ts
+        tests: [not_null]
+      - name: interaction_type
+        tests:
+          - accepted_values:
+              arguments:
+                  values: ['view', 'add_to_cart', 'purchase']
+      - name: interval_bucket_ts
+        tests: [not_null]
